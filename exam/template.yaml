@@ -92,7 +92,7 @@ Resources:
     Type: AWS::AutoScaling::AutoScalingGroup
     Properties:
       AutoScalingGroupName: !Sub "exam-r${RunId}-gpu"
-      MinSize: "2"
+      MinSize: "0"
       MaxSize: "8"
       VPCZoneIdentifier: !Ref SubnetIds
       LaunchTemplate:

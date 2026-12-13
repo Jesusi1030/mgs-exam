@@ -1,1 +1,3 @@
-{}
+{
+  "Nginx": "nginxinc/nginx-unprivileged:stable-alpine"
+}

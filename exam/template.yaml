@@ -11,8 +11,9 @@ Parameters:
   TaskExecutionRoleArn: {Type: String}
   InstanceProfileArn: {Type: String}
   ReferenceImageUri: {Type: String}
+  ImageNginx: {Type: String}
   EcsGpuAmiId: {Type: "AWS::EC2::Image::Id"}
-  MinTasks: {Type: Number, Default: 2}
+  MinTasks: {Type: Number, Default: 6}
   MaxTasks: {Type: Number, Default: 8}
 
 Resources:
@@ -47,16 +48,16 @@ Resources:
     Properties:
       GroupId: !Ref AlbSg
       IpProtocol: tcp
-      FromPort: 8080
-      ToPort: 8080
+      FromPort: 8081
+      ToPort: 8081
       DestinationSecurityGroupId: !Ref ServiceSg
   ServiceFromAlb:
     Type: AWS::EC2::SecurityGroupIngress
     Properties:
       GroupId: !Ref ServiceSg
       IpProtocol: tcp
-      FromPort: 8080
-      ToPort: 8080
+      FromPort: 8081
+      ToPort: 8081
       SourceSecurityGroupId: !Ref AlbSg
 
   # ── GPU 호스트 ──
@@ -105,7 +106,7 @@ Resources:
       AutoScalingGroupProvider:
         AutoScalingGroupArn: !Ref HostGroup
         ManagedTerminationProtection: DISABLED
-        ManagedScaling: {Status: ENABLED, TargetCapacity: 100, MinimumScalingStepSize: 1, MaximumScalingStepSize: 6}
+        ManagedScaling: {Status: ENABLED, TargetCapacity: 100, MinimumScalingStepSize: 6, MaximumScalingStepSize: 6, InstanceWarmupPeriod: 120}
   ClusterCapacity:
     Type: AWS::ECS::ClusterCapacityProviderAssociations
     Properties:
@@ -155,6 +156,78 @@ Resources:
               awslogs-group: !Ref Logs
               awslogs-region: !Ref AWS::Region
               awslogs-stream-prefix: inference
+        - Name: proxy
+          Image: !Ref ImageNginx
+          Essential: true
+          User: "101"
+          ReadonlyRootFilesystem: true
+          Privileged: false
+          Cpu: 256
+          Memory: 256
+          PortMappings: [{ContainerPort: 8081, Protocol: tcp}]
+          EntryPoint: ["/bin/sh", "-c"]
+          Command:
+            - |
+              cat > /tmp/nginx.conf <<'NGINXEOF'
+              worker_processes 1;
+              pid /tmp/nginx.pid;
+              error_log /dev/stderr warn;
+
+              events {
+                  worker_connections 4096;
+              }
+
+              http {
+                  access_log off;
+
+                  client_body_temp_path /tmp/client_temp;
+                  proxy_temp_path /tmp/proxy_temp;
+                  fastcgi_temp_path /tmp/fastcgi_temp;
+                  uwsgi_temp_path /tmp/uwsgi_temp;
+                  scgi_temp_path /tmp/scgi_temp;
+
+                  limit_conn_zone $server_name zone=inference:1m;
+                  limit_conn_status 503;
+
+                  server {
+                      listen 8081;
+                      server_name inference;
+
+                      client_max_body_size 20m;
+
+                      location = /health {
+                          proxy_pass http://127.0.0.1:8080;
+                          proxy_connect_timeout 2s;
+                          proxy_read_timeout 5s;
+                      }
+
+                      location = /infer {
+                          limit_conn inference 2;
+                          limit_conn_log_level info;
+
+                          proxy_pass http://127.0.0.1:8080;
+                          proxy_http_version 1.1;
+                          proxy_set_header Connection "";
+
+                          proxy_connect_timeout 2s;
+                          proxy_read_timeout 8s;
+                          proxy_send_timeout 8s;
+                          proxy_next_upstream off;
+                      }
+                  }
+              }
+              NGINXEOF
+              exec nginx -c /tmp/nginx.conf -g 'daemon off;'
+          LinuxParameters:
+            InitProcessEnabled: true
+            Capabilities: {Drop: [ALL]}
+            Tmpfs: [{ContainerPath: /tmp, Size: 128, MountOptions: [rw, nosuid, nodev]}]
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref Logs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: proxy
   Alb:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
     Properties:
@@ -169,7 +242,7 @@ Resources:
       Name: !Sub "exam-r${RunId}-tg"
       TargetType: ip
       Protocol: HTTP
-      Port: 8080
+      Port: 8081
       VpcId: !Ref VpcId
       HealthCheckPath: /health
       HealthCheckIntervalSeconds: 10
@@ -207,7 +280,7 @@ Resources:
           SecurityGroups: [!Ref ServiceSg]
           AssignPublicIp: DISABLED
       LoadBalancers:
-        - {ContainerName: inference, ContainerPort: 8080, TargetGroupArn: !Ref Targets}
+        - {ContainerName: proxy, ContainerPort: 8081, TargetGroupArn: !Ref Targets}
 
   # ── 자동 확장: 대상 1개당 요청 수 ──
   Scaling:
@@ -225,7 +298,7 @@ Resources:
       PolicyType: TargetTrackingScaling
       ScalingTargetId: !Ref Scaling
       TargetTrackingScalingPolicyConfiguration:
-        TargetValue: 90        # 대상 1개가 1분에 받는 요청 수. 기준 추론 이미지는 GPU 1대에서 1분에 약 120건을 처리한다
+        TargetValue: 60        # 대상 1개가 1분에 받는 요청 수. 기준 추론 이미지는 GPU 1대에서 1분에 약 120건을 처리한다
         ScaleOutCooldown: 30
         ScaleInCooldown: 120
         PredefinedMetricSpecification:

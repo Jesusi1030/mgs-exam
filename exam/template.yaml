@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: 기준 설계 — internal ALB → ECS(EC2 GPU) 서비스, 요청 수 기준 자동 확장
+Description: TensorRT hybrid GPU inference with dynamic batching and automatic scaling
 
 Parameters:
   VpcId: {Type: "AWS::EC2::VPC::Id"}
@@ -12,8 +12,9 @@ Parameters:
   InstanceProfileArn: {Type: String}
   ReferenceImageUri: {Type: String}
   ImageNginx: {Type: String}
+  ImagePoseInference: {Type: String}
   EcsGpuAmiId: {Type: "AWS::EC2::Image::Id"}
-  MinTasks: {Type: Number, Default: 6}
+  MinTasks: {Type: Number, Default: 3}
   MaxTasks: {Type: Number, Default: 8}
 
 Resources:
@@ -106,7 +107,7 @@ Resources:
       AutoScalingGroupProvider:
         AutoScalingGroupArn: !Ref HostGroup
         ManagedTerminationProtection: DISABLED
-        ManagedScaling: {Status: ENABLED, TargetCapacity: 100, MinimumScalingStepSize: 6, MaximumScalingStepSize: 6, InstanceWarmupPeriod: 120}
+        ManagedScaling: {Status: ENABLED, TargetCapacity: 100, MinimumScalingStepSize: 6, MaximumScalingStepSize: 8, InstanceWarmupPeriod: 120}
   ClusterCapacity:
     Type: AWS::ECS::ClusterCapacityProviderAssociations
     Properties:
@@ -132,7 +133,7 @@ Resources:
       ExecutionRoleArn: !Ref TaskExecutionRoleArn
       ContainerDefinitions:
         - Name: inference
-          Image: !Ref ReferenceImageUri
+          Image: !Ref ImagePoseInference
           Essential: true
           User: "10001"
           ReadonlyRootFilesystem: true
@@ -202,7 +203,7 @@ Resources:
                       }
 
                       location = /infer {
-                          limit_conn inference 2;
+                          limit_conn inference 8;
                           limit_conn_log_level info;
 
                           proxy_pass http://127.0.0.1:8080;
@@ -298,9 +299,9 @@ Resources:
       PolicyType: TargetTrackingScaling
       ScalingTargetId: !Ref Scaling
       TargetTrackingScalingPolicyConfiguration:
-        TargetValue: 60        # 대상 1개가 1분에 받는 요청 수. 기준 추론 이미지는 GPU 1대에서 1분에 약 120건을 처리한다
+        TargetValue: 300        # Requests per target per minute
         ScaleOutCooldown: 30
-        ScaleInCooldown: 120
+        ScaleInCooldown: 60
         PredefinedMetricSpecification:
           PredefinedMetricType: ALBRequestCountPerTarget
           ResourceLabel: !Sub "${Alb.LoadBalancerFullName}/${Targets.TargetGroupFullName}"

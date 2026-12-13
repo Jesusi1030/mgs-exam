@@ -1,3 +1,4 @@
 {
-  "Nginx": "nginxinc/nginx-unprivileged:stable-alpine"
+  "Nginx": "nginxinc/nginx-unprivileged:stable-alpine",
+  "PoseInference": "ghcr.io/jesusi1030/pose3d-inference:v1"
 }
